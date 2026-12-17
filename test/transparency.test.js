@@ -10,7 +10,12 @@ import {
   spotPrice,
   dynamicFloorPrice,
   invariantReport,
-  floorIntact
+  floorIntact,
+  FP_SCALE,
+  dynamicFloorPriceExact,
+  formatFixed,
+  invariantReportExact,
+  floorIntactExact
 } from '../src/pfloor.js';
 import {
   compileManifest,
@@ -363,7 +368,124 @@ test('escrow signing bytes use the dedicated ESCROW domain', () => {
   );
 
   const bytes = escrowSigningBytes(att);
-  assert.ok(bytes.toString('utf8').startsWith('PiRC1-ESCROW-v1\n'));
+  assert.ok(bytes.toString('utf8').startsWith('PiRC1-ESCROW-v2\n'));
+});
+
+// ---------- escrow on-chain anchoring ----------
+
+test('escrow attestation: txid anchor with ledger_seq verifies and reports the anchor shape', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'escrow-anchor-tx',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      anchorType: 'txid',
+      anchor: 'tx:abc123',
+      ledgerSeq: 8421000,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  const verdict = verifyRevocationAttestation(att, { registry, now: NOW, requireAnchor: true });
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.anchor_type, 'txid');
+  assert.equal(verdict.anchor, 'tx:abc123');
+  assert.equal(verdict.ledger_seq, 8421000);
+  assert.ok(verdict.checks.some((c) => c.check === 'ANCHOR_PRESENT' && c.pass === true));
+});
+
+test('escrow attestation: ledger_seq anchor needs no tx id and verifies', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'escrow-anchor-ledger',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      anchorType: 'ledger_seq',
+      ledgerSeq: 8421000,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  assert.equal(att.anchor, '');
+  assert.equal(att.ledger_seq, 8421000);
+  const verdict = verifyRevocationAttestation(att, { registry, now: NOW, requireAnchor: true });
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.anchor_type, 'ledger_seq');
+});
+
+test('escrow attestation: tampering with ledger_seq or anchor_type breaks verification', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'escrow-anchor-tamper',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      anchorType: 'txid',
+      anchor: 'tx:abc123',
+      ledgerSeq: 10,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  const movedLedger = verifyRevocationAttestation({ ...att, ledger_seq: 11 }, { registry, now: NOW });
+  assert.equal(movedLedger.ok, false);
+  assert.equal(movedLedger.checks.at(-1).check, 'SIGNATURE');
+
+  // Incoherent combination is rejected by schema before signature checks.
+  const incoherent = verifyRevocationAttestation({ ...att, anchor_type: 'none' }, { registry, now: NOW });
+  assert.equal(incoherent.ok, false);
+  assert.equal(incoherent.checks.at(-1).check, 'SCHEMA');
+});
+
+test('escrow attestation: anchor fields must agree at creation time', () => {
+  const { newController } = escrowFixture();
+  const base = {
+    escrowId: 'escrow-bad-anchor',
+    controllerKeyId: 'ctrl-2026',
+    previousPublicKeyPem: generateKeyPair().public_key_pem,
+    effectiveAt: NOW,
+    nonce: randomNonce()
+  };
+
+  assert.throws(() => createRevocationAttestation({ ...base, anchorType: 'txid', anchor: '' }, newController.private_key_pem), TypeError);
+  assert.throws(() => createRevocationAttestation({ ...base, anchorType: 'ledger_seq', ledgerSeq: 0 }, newController.private_key_pem), TypeError);
+  assert.throws(() => createRevocationAttestation({ ...base, anchorType: 'ledger_seq', anchor: 'tx:1', ledgerSeq: 5 }, newController.private_key_pem), TypeError);
+  assert.throws(() => createRevocationAttestation({ ...base, anchorType: 'none', anchor: 'tx:1' }, newController.private_key_pem), TypeError);
+  assert.throws(() => createRevocationAttestation({ ...base, anchorType: 'bogus', anchor: 'tx:1' }, newController.private_key_pem), TypeError);
+});
+
+test('escrow attestation: requireAnchor rejects a claim with no on-chain reference', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'escrow-anchorless',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  assert.equal(att.anchor_type, 'none');
+  assert.equal(att.ledger_seq, 0);
+  assert.equal(verifyRevocationAttestation(att, { registry, now: NOW }).ok, true);
+
+  const strict = verifyRevocationAttestation(att, { registry, now: NOW, requireAnchor: true });
+  assert.equal(strict.ok, false);
+  assert.equal(strict.checks.at(-1).check, 'ANCHOR_REQUIRED');
 });
 
 // ---------- dashboard ----------
@@ -441,4 +563,148 @@ test('dashboard requires pool input and keeps trust boundary on events', () => {
       }),
     TypeError
   );
+});
+
+test('dashboard: shared nonceStore rejects a replayed escrow attestation across snapshots', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+  const nonceStore = new InMemoryNonceStore();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'tge-replay',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      anchorType: 'txid',
+      anchor: 'tx:deadbeef',
+      ledgerSeq: 42,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  const first = assembleSnapshot({
+    pool: POOL,
+    registry,
+    attestation: att,
+    nonceStore,
+    requireAnchor: true,
+    verifiedEntries: [],
+    now: NOW
+  });
+  assert.equal(first.escrow_lock_status.verifiable, true);
+  assert.equal(first.escrow_lock_status.anchor_type, 'txid');
+  assert.equal(first.escrow_lock_status.ledger_seq, 42);
+
+  const second = assembleSnapshot({
+    pool: POOL,
+    registry,
+    attestation: att,
+    nonceStore,
+    requireAnchor: true,
+    verifiedEntries: [],
+    now: NOW
+  });
+  assert.equal(second.escrow_lock_status.verifiable, false);
+  assert.equal(second.escrow_lock_status.checks.at(-1).check, 'REPLAY_DETECTED');
+});
+
+test('dashboard: requireAnchor marks an anchorless escrow claim as not verifiable', () => {
+  const { registry, oldPair, newController } = escrowFixture();
+
+  const att = createRevocationAttestation(
+    {
+      escrowId: 'tge-noanchor',
+      controllerKeyId: 'ctrl-2026',
+      previousPublicKeyPem: oldPair.public_key_pem,
+      effectiveAt: NOW,
+      nonce: randomNonce()
+    },
+    newController.private_key_pem
+  );
+
+  const snap = assembleSnapshot({
+    pool: POOL,
+    registry,
+    attestation: att,
+    requireAnchor: true,
+    verifiedEntries: [],
+    now: NOW
+  });
+
+  assert.equal(snap.escrow_lock_status.verifiable, false);
+  assert.equal(snap.escrow_lock_status.checks.at(-1).check, 'ANCHOR_REQUIRED');
+});
+
+// ---------- fixed-point pfloor ----------
+
+test('pfloor exact: matches the float formulation at 18-digit fixed point', () => {
+  const params = { tokenReserve: 1000n, quoteReserve: 4000n, circulatingSupply: 500n };
+  const exact = dynamicFloorPriceExact(params);
+  const floaty = dynamicFloorPrice({ tokenReserve: 1000, quoteReserve: 4000, circulatingSupply: 500 });
+
+  assert.equal(exact.invariant_k, 4_000_000n);
+  assert.equal(exact.spot_price, 4n * FP_SCALE);
+  assert.equal(formatFixed(exact.spot_price, { decimals: 6 }), '4.000000');
+  assert.equal(formatFixed(exact.p_floor_marginal, { decimals: 6 }), '1.777777');
+  assert.equal(formatFixed(exact.p_floor_average_realized, { decimals: 6 }), '2.666666');
+  assert.equal(formatFixed(exact.floor_to_spot_ratio, { decimals: 6 }), '0.444444');
+  assert.equal(formatFixed(exact.max_dumpable_share_of_pool, { decimals: 6 }), '0.333333');
+
+  const asFloat = Number(exact.p_floor_marginal) / 1e18;
+  assert.ok(Math.abs(asFloat - floaty.p_floor_marginal) < 1e-12);
+  assert.ok(exact.p_floor_marginal < exact.spot_price);
+});
+
+test('pfloor exact: zero circulating supply makes floor equal to spot', () => {
+  const exact = dynamicFloorPriceExact({ tokenReserve: 100n, quoteReserve: 400n, circulatingSupply: 0n });
+  assert.equal(exact.p_floor_marginal, exact.spot_price);
+  assert.equal(exact.floor_to_spot_ratio, FP_SCALE);
+  assert.equal(formatFixed(exact.spot_price, { decimals: 2 }), '4.00');
+});
+
+test('pfloor exact: rejects non-bigint inputs and non-power-of-ten formats', () => {
+  assert.throws(
+    () => dynamicFloorPriceExact({ tokenReserve: 1000, quoteReserve: 4000n, circulatingSupply: 0n }),
+    TypeError
+  );
+  assert.throws(() => formatFixed(1.5), TypeError);
+  assert.throws(() => formatFixed(1n, { scale: 12n }), TypeError);
+  assert.throws(() => formatFixed(1n, { decimals: 19 }), TypeError);
+});
+
+test('invariantReportExact: flags extraction in BigInt basis points and stays healthy when k grows', () => {
+  const broken = invariantReportExact([
+    { t: 1, token_reserve: 100n, quote_reserve: 400n },
+    { t: 2, token_reserve: 50n, quote_reserve: 300n }
+  ]);
+  assert.equal(broken.healthy, false);
+  assert.equal(broken.extraction_events, 1);
+  assert.equal(broken.max_drawdown_bps, 6250n);
+  assert.equal(broken.invariant_series[1].extraction_detected, true);
+
+  const healthy = invariantReportExact([
+    { t: 1, token_reserve: 100n, quote_reserve: 400n },
+    { t: 2, token_reserve: 110n, quote_reserve: 401n }
+  ]);
+  assert.equal(healthy.healthy, true);
+  assert.equal(healthy.max_drawdown_bps, 0n);
+
+  // A 0.5% dip is within 100 bps tolerance but fails with zero tolerance.
+  const dip = [
+    { t: 1, token_reserve: 1000n, quote_reserve: 4000n },
+    { t: 2, token_reserve: 995n, quote_reserve: 4000n }
+  ];
+  assert.equal(invariantReportExact(dip, { toleranceBps: 100 }).healthy, true);
+  assert.equal(invariantReportExact(dip).healthy, false);
+});
+
+test('floorIntactExact: mirrors floorIntact using BigInt ratios', () => {
+  const before = { tokenReserve: 1000n, quoteReserve: 4000n, circulatingSupply: 2000n };
+  const better = { tokenReserve: 1200n, quoteReserve: 6000n, circulatingSupply: 2000n };
+
+  const res = floorIntactExact({ before, after: better });
+  assert.equal(res.intact, true);
+  assert.ok(res.after_ratio > res.before_ratio);
+  assert.equal(res.ratio_delta, res.after_ratio - res.before_ratio);
 });

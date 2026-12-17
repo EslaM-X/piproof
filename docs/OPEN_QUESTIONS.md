@@ -84,7 +84,7 @@ public from commit one. Track record accrues automatically from here.
 
 The surface is genuinely wide: protocol → portable proofs → policy engine →
 passports → disputes → agent evidence. The counterweights: each layer is a
-pure composition over one frozen 9-step pipeline; 98 tests, 20 adversarial
+pure composition over one frozen 9-step pipeline; 164 tests, 20 adversarial
 vectors, byte-deterministic vectors re-verified in Python, and SHA-pinned
 CI. Still, independent third-party validation of the *whole* stack does not
 exist yet — which is exactly why v1.0 stays locked until it does.

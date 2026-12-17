@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Escrow on-chain anchor fields (ESCROW v2):** `anchor_type` (`txid` |
+  `ledger_seq` | `none`) and `ledger_seq` on `SIGNING_AUTHORITY_REVOKED`
+  attestations. Schema rejects incoherent combinations; `requireAnchor: true`
+  rejects anchorless claims with `ANCHOR_REQUIRED` (also accepted by
+  `assembleSnapshot`). Signature domain is now `PiRC1-ESCROW-v2`.
+- **Fixed-point production profile for `pfloor.js`:** BigInt functions
+  `dynamicFloorPriceExact`, `invariantReportExact`, `floorIntactExact`,
+  `formatFixed` and `FP_SCALE` (10^18). Float functions stay for display.
+- `assembleSnapshot` accepts a shared `nonceStore` for escrow replay
+  protection across calls; README/OPEN_QUESTIONS test counts refreshed
+  (164); SECURITY.md documents escrow replay scope and on-chain finality.
+
 ## [0.19.0] - 2026-08-25
 
 ### Added — the Open Protocol Phase: prove that others can build

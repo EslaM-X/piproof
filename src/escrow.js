@@ -12,24 +12,38 @@ import { InMemoryNonceStore } from './nonces.js';
  *
  * An attestation is a small, closed-schema, Ed25519-signed object
  * issued by the Launchpad's escrow controller key under a dedicated
- * signature domain (PiRC1-ESCROW-v1). Anyone can verify it offline
+ * signature domain (PiRC1-ESCROW-v2). Anyone can verify it offline
  * with the registry alone.
  *
- * The optional `anchor` field carries an on-chain commitment
- * (transaction id / inclusion-proof reference) so verifiers CAN
- * cross-check chain state, but this module never fetches chain data:
- * it proves authenticity and freshness of the revocation CLAIM;
- * chain settlement remains the source of truth.
+ * On-chain anchoring (v2):
+ *   - `anchor_type` declares what the on-chain reference is:
+ *       'txid'       — `anchor` is the revocation transaction id
+ *                      (`ledger_seq` may name the containing ledger)
+ *       'ledger_seq' — `ledger_seq` is the ledger that recorded the
+ *                      revocation (`anchor` is empty)
+ *       'none'       — claim only, no chain reference
+ *   - `ledger_seq` is the ledger sequence (0 when not supplied).
+ *
+ * The module never fetches chain data: it proves authenticity,
+ * freshness and the shape of the on-chain reference. Chain settlement
+ * remains the source of truth. Pass `{ requireAnchor: true }` to
+ * reject claims that carry no on-chain reference (ANCHOR_REQUIRED).
+ *
+ * Replay scope: a fresh in-memory nonce store is created per call
+ * unless the caller passes a shared `nonceStore`. Cross-call replay
+ * protection requires that shared store (see SECURITY.md).
  */
 
-export const ESCROW_DOMAIN = 'PiRC1-ESCROW-v1';
-export const ESCROW_ATTESTATION_VERSION = 1;
+export const ESCROW_DOMAIN = 'PiRC1-ESCROW-v2';
+export const ESCROW_ATTESTATION_VERSION = 2;
 export const ESCROW_APP_ID = 'launchpad-escrow';
 
 export const ESCROW_STATES = Object.freeze([
   'ACTIVE',
   'SIGNING_AUTHORITY_REVOKED'
 ]);
+
+export const ANCHOR_TYPES = Object.freeze(['txid', 'ledger_seq', 'none']);
 
 const ATTESTATION_KEYS = Object.freeze([
   'v',
@@ -38,7 +52,9 @@ const ATTESTATION_KEYS = Object.freeze([
   'controller_key_id',
   'previous_key_fingerprint',
   'effective_at',
+  'anchor_type',
   'anchor',
+  'ledger_seq',
   'nonce',
   'signature'
 ]);
@@ -54,6 +70,25 @@ function isPlainObject(v) {
 
 function hasOwn(o, k) {
   return Object.prototype.hasOwnProperty.call(o, k);
+}
+
+/**
+ * Does anchor_type agree with anchor / ledger_seq?
+ * Returns true when the combination is coherent.
+ */
+export function anchorIsCoherent(anchorType, anchor, ledgerSeq) {
+  if (!ANCHOR_TYPES.includes(anchorType)) return false;
+
+  if (anchorType === 'none') {
+    return anchor === '' && ledgerSeq === 0;
+  }
+
+  if (anchorType === 'txid') {
+    return typeof anchor === 'string' && anchor.length > 0;
+  }
+
+  // ledger_seq
+  return anchor === '' && Number.isSafeInteger(ledgerSeq) && ledgerSeq > 0;
 }
 
 export function escrowSigningBytes(att) {
@@ -72,7 +107,8 @@ export function escrowSigningBytes(att) {
  *
  * In production this runs inside the service/HSM that holds the NEW
  * controller key, immediately after broadcasting the on-chain
- * revocation transaction (`anchor` = its tx id).
+ * revocation transaction (`anchorType: 'txid'`, `anchor` = its tx id)
+ * or after observing the revocation ledger (`anchorType: 'ledger_seq'`).
  */
 export function createRevocationAttestation(
   {
@@ -81,6 +117,8 @@ export function createRevocationAttestation(
     previousPublicKeyPem,
     effectiveAt,
     anchor = '',
+    anchorType,
+    ledgerSeq = 0,
     nonce
   },
   privateKeyPem
@@ -101,6 +139,21 @@ export function createRevocationAttestation(
     throw new TypeError('anchor must be a short string (tx id / proof ref)');
   }
 
+  if (!Number.isSafeInteger(ledgerSeq) || ledgerSeq < 0) {
+    throw new TypeError('ledgerSeq must be a non-negative safe integer');
+  }
+
+  if (anchorType === undefined) {
+    anchorType = anchor.length > 0 ? 'txid' : 'none';
+  }
+
+  if (!anchorIsCoherent(anchorType, anchor, ledgerSeq)) {
+    throw new TypeError(
+      'anchorType, anchor and ledgerSeq do not agree: ' +
+        "'txid' needs a non-empty anchor, 'ledger_seq' needs ledgerSeq > 0 and empty anchor, 'none' needs both empty"
+    );
+  }
+
   if (typeof nonce !== 'string' || !HEX32.test(nonce)) {
     throw new TypeError('nonce must be 16 bytes of lowercase hex');
   }
@@ -112,7 +165,9 @@ export function createRevocationAttestation(
     controller_key_id: controllerKeyId,
     previous_key_fingerprint: publicKeyFingerprint(previousPublicKeyPem),
     effective_at: effectiveAt,
+    anchor_type: anchorType,
     anchor,
+    ledger_seq: ledgerSeq,
     nonce,
     signature: ''
   };
@@ -129,7 +184,8 @@ export function createRevocationAttestation(
  * Verify an escrow attestation against the registry.
  *
  * Check order:
- *   SCHEMA → CANONICALIZATION → KEY_ACTIVE → SIGNATURE → FRESHNESS → REPLAY_GUARD
+ *   SCHEMA → CANONICALIZATION → KEY_ACTIVE → SIGNATURE → FRESHNESS
+ *   → [ANCHOR_PRESENT when requireAnchor] → REPLAY_DETECTED_GUARD
  *
  * @returns {{ok:boolean, checks:Array<{check:string,pass:boolean}>, ...}}
  */
@@ -139,7 +195,8 @@ export function verifyRevocationAttestation(
     registry,
     now = Date.now(),
     maxAgeMs = 86_400_000,
-    nonceStore = new InMemoryNonceStore()
+    nonceStore = new InMemoryNonceStore(),
+    requireAnchor = false
   } = {}
 ) {
   const checks = [];
@@ -169,9 +226,15 @@ export function verifyRevocationAttestation(
     !Number.isSafeInteger(attestation.effective_at) ||
     typeof attestation.anchor !== 'string' ||
     attestation.anchor.length > 128 ||
+    !Number.isSafeInteger(attestation.ledger_seq) ||
+    attestation.ledger_seq < 0 ||
     typeof attestation.signature !== 'string' ||
     attestation.signature.length > 256
   ) {
+    return reject('SCHEMA');
+  }
+
+  if (!anchorIsCoherent(attestation.anchor_type, attestation.anchor, attestation.ledger_seq)) {
     return reject('SCHEMA');
   }
   record('SCHEMA', true);
@@ -209,6 +272,11 @@ export function verifyRevocationAttestation(
   if (age < -maxAgeMs || age > maxAgeMs) return reject('FRESHNESS');
   record('FRESHNESS', true);
 
+  if (requireAnchor) {
+    if (attestation.anchor_type === 'none') return reject('ANCHOR_REQUIRED');
+    record('ANCHOR_PRESENT', true);
+  }
+
   const nonceKey = `${attestation.escrow_id}:${attestation.nonce}`;
   if (nonceStore.has(nonceKey)) return reject('REPLAY_DETECTED');
   nonceStore.add(nonceKey);
@@ -219,9 +287,11 @@ export function verifyRevocationAttestation(
     state: attestation.state,
     escrow_id: attestation.escrow_id,
     previous_key_fingerprint: attestation.previous_key_fingerprint,
+    anchor_type: attestation.anchor_type,
     anchor: attestation.anchor,
+    ledger_seq: attestation.ledger_seq,
     checks,
     note:
-      'proves authenticity of the revocation claim only — settle finality against the referenced on-chain anchor'
+      'proves authenticity and the shape of the on-chain reference only — settle finality against the referenced anchor'
   };
 }

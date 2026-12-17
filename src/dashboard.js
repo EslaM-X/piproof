@@ -21,13 +21,20 @@ import {
  *   1. price_floor   — dynamic p_floor from circulating supply (x·y=k)
  *   2. pool_health   — invariant tracking: is p_floor intact?
  *   3. escrow_lock   — verifiable revocation status of escrow keys
- *   4. engagement    — PoA/PoU/Consistency leaderboard built ONLY
+  *  4. engagement    — PoA/PoU/Consistency leaderboard built ONLY
  *                      from registry-verified signed events
  *
  * TRUST BOUNDARY (unchanged): this module never invents data. Pool
  * numbers come from the caller's verifiable feed; engagement comes
  * only from events whose verdict.ok === true; escrow status comes
  * from an attestation that passes verifyRevocationAttestation.
+ *
+ * Escrow replay scope: pass a shared `nonceStore` to reject a
+ * replayed escrow attestation across calls. Without it, each call
+ * uses a fresh in-memory store (see SECURITY.md).
+ *
+ * Pass `requireAnchor: true` to reject escrow claims that carry no
+ * on-chain reference (`anchor_type: 'none'`).
  */
 
 function escrowPublicView(attestation) {
@@ -37,7 +44,9 @@ function escrowPublicView(attestation) {
     state: attestation.state,
     previous_key_fingerprint: attestation.previous_key_fingerprint,
     effective_at: attestation.effective_at,
-    anchor: attestation.anchor
+    anchor_type: attestation.anchor_type,
+    anchor: attestation.anchor,
+    ledger_seq: attestation.ledger_seq
   };
 }
 
@@ -52,6 +61,8 @@ function escrowPublicView(attestation) {
  * @param {Array<{event:object, verdict:{ok:true}}>} input.verifiedEntries
  * @param {object} [input.attestation]                 escrow attestation object
  * @param {object} [input.registry]                    required when attestation is provided
+ * @param {object} [input.nonceStore]                  shared store for escrow replay protection
+ * @param {boolean} [input.requireAnchor=false]        reject claims with no on-chain anchor
  * @param {number} [input.now=Date.now()]
  */
 export function assembleSnapshot(input) {
@@ -67,6 +78,8 @@ export function assembleSnapshot(input) {
     verifiedEntries = [],
     attestation,
     registry,
+    nonceStore,
+    requireAnchor = false,
     now = Date.now()
   } = input;
 
@@ -93,7 +106,12 @@ export function assembleSnapshot(input) {
       throw new TypeError('registry is required to verify an escrow attestation');
     }
 
-    const verdict = verifyRevocationAttestation(attestation, { registry, now });
+    const verdict = verifyRevocationAttestation(attestation, {
+      registry,
+      now,
+      nonceStore,
+      requireAnchor
+    });
 
     escrowLock = {
       verifiable: verdict.ok,
