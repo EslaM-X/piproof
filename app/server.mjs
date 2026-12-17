@@ -293,7 +293,9 @@ function buildWorld(now) {
       controllerKeyId: 'ctrl-v2',
       previousPublicKeyPem: escrowOld.public_key_pem,
       effectiveAt: now ?? Date.now(),
+      anchorType: 'txid',
       anchor: 'demo-anchor:0000000000000000000000000000000000000000',
+      ledgerSeq: 8421000,
       nonce: randomNonce()
     },
     escrowController.private_key_pem

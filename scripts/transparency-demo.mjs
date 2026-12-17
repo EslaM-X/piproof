@@ -65,11 +65,16 @@ const attestation = createRevocationAttestation(
     controllerKeyId: 'ctrl-v2',
     previousPublicKeyPem: oldEscrowKey.public_key_pem,
     effectiveAt: NOW,
+    anchorType: 'txid',
     anchor: 'tx-demo:0000000000000000',
+    ledgerSeq: 8_421_000,
     nonce: randomNonce()
   },
   newController.private_key_pem
 );
+
+// One shared escrow replay store across snapshots (see SECURITY.md).
+const escrowNonceStore = new InMemoryNonceStore();
 
 // --- 3) assemble -------------------------------------------------------
 const snapshot = assembleSnapshot({
@@ -92,6 +97,8 @@ const snapshot = assembleSnapshot({
   verifiedEntries: entries,
   attestation,
   registry: world.registry,
+  nonceStore: escrowNonceStore,
+  requireAnchor: true,
   now: NOW
 });
 

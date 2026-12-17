@@ -15,7 +15,7 @@
 [![Node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen.svg)](https://nodejs.org)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](#-zero-dependencies)
-[![Tests](https://img.shields.io/badge/tests-38%2F38-brightgreen.svg)](#-run-it-yourself)
+[![Tests](https://img.shields.io/badge/tests-164%2F164-brightgreen.svg)](#-run-it-yourself)
 [![Attacks](https://img.shields.io/badge/adversarial%20suite-20%2F20%20rejected-red.svg)](https://github.com/EslaM-X/piproof#-adversarial-suite)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](#-contributing)
 [![Made in Egypt](https://img.shields.io/badge/made%20in-Egypt-%F0%9F%87%AA%F0%9F%87%AC-orange.svg)](https://github.com/EslaM-X)
@@ -122,7 +122,7 @@ It implements exactly what was discussed there, nothing more:
 git clone https://github.com/EslaM-X/piproof.git
 cd piproof
 
-npm test          # unit + integration tests        → 91/91 ✔
+npm test          # unit + integration tests        → 164/164 ✔
 npm run attacks   # adversarial suite               → 20/20 rejected ✔
 npm run demo      # end-to-end walkthrough          → deterministic verdicts
 ```
@@ -417,9 +417,9 @@ top of the PEP/1 trust layer:
 
 | Module | Endorsed idea it implements |
 |---|---|
-| [`src/pfloor.js`](src/pfloor.js) | `p_floor = (R·Q)/(R+S)²` recomputed in real time from circulating supply; invariant health report that flags any liquidity extraction |
+| [`src/pfloor.js`](src/pfloor.js) | `p_floor = (R·Q)/(R+S)²` recomputed in real time from circulating supply; invariant health report that flags any liquidity extraction; BigInt fixed-point variants (`dynamicFloorPriceExact`, `invariantReportExact`, `floorIntactExact`) for production paths |
 | [`src/engagement.js`](src/engagement.js) | PoA/PoU composite × Consistency Factor; per-project weight manifests clamped to protocol ceilings (weigh down, never up) |
-| [`src/escrow.js`](src/escrow.js) | offline-verifiable `SIGNING_AUTHORITY_REVOKED` attestations under a dedicated signature domain, bound to the revoked key's fingerprint |
+| [`src/escrow.js`](src/escrow.js) | offline-verifiable `SIGNING_AUTHORITY_REVOKED` attestations under a dedicated signature domain, bound to the revoked key's fingerprint, with `anchor_type` / `ledger_seq` on-chain reference fields, `requireAnchor`, and shared-`nonceStore` replay protection |
 | [`src/dashboard.js`](src/dashboard.js) | one deterministic JSON snapshot fusing all four primitives for any "Transparency Dashboard" client |
 
 ```bash

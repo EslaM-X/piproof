@@ -120,6 +120,31 @@ and belongs to the launchpad governance layer above it.
 - No confidentiality: envelopes are public data by design. Never place raw Pi
   UIDs inside events; only `h1:` HMAC tags.
 
+### Escrow attestation: replay scope and on-chain finality
+
+`verifyRevocationAttestation()` creates a fresh in-memory nonce store per call
+unless `nonceStore` is supplied. That guards a single call only. To reject a
+replayed escrow attestation across calls or instances, pass a shared store:
+`new InMemoryNonceStore()` for one process, a file-backed store for one host,
+or `RedisNonceStore` for a fleet. `assembleSnapshot()` accepts the same
+`nonceStore` option and forwards it.
+
+The attestation proves authenticity and freshness of the revocation CLAIM. It
+does not read chain state. `anchor_type` and `ledger_seq` describe the
+on-chain reference to settle against:
+
+| `anchor_type` | `anchor` | `ledger_seq` | Meaning |
+|---|---|---|---|
+| `txid` | revocation tx id (required) | optional (0 if unknown) | revocation broadcast in a transaction |
+| `ledger_seq` | empty | required, > 0 | revocation recorded at that ledger |
+| `none` | empty | 0 | claim only, no chain reference |
+
+Schema rejects any incoherent combination with `SCHEMA`. Pass
+`{ requireAnchor: true }` to `verifyRevocationAttestation()` (or
+`requireAnchor: true` to `assembleSnapshot()`) to reject `none` claims with
+`ANCHOR_REQUIRED`. Finality stays the chain's job: a verifier MUST check the
+referenced tx or ledger before treating the escrow funds as locked.
+
 ## Reporting
 
 Open a GitHub security advisory rather than a public issue.
